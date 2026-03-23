@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>極光戰機：霓虹對決 - PVP</title>
+    <style>
+        :root {
+            --p1-color: #00f2ff;
+            --p2-color: #ff007b;
+            --bg-dark: #0a0a12;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: var(--bg-dark);
+            color: white;
+            font-family: 'Segoe UI', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            display: flex;
+            justify-content: space-between;
+            width: 800px;
+            pointer-events: none;
+        }
+
+        .score-box {
+            padding: 10px 20px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(5px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .p1-ui { border-left: 5px solid var(--p1-color); }
+        .p2-ui { border-right: 5px solid var(--p2-color); text-align: right; }
+
+        .health-bar {
+            width: 200px;
+            height: 10px;
+            background: #222;
+            margin-top: 5px;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+
+        .hp-fill { height: 100%; transition: width 0.3s ease; }
+
+        canvas {
+            border: 2px solid rgba(255, 255, 255, 0.1);
+            background: radial-gradient(circle, #1a1a2e 0%, #0a0a12 100%);
+            box-shadow: 0 0 50px rgba(0,0,0,0.5);
+            border-radius: 8px;
+        }
+
+        #game-over {
+            display: none;
+            position: absolute;
+            background: rgba(0,0,0,0.85);
+            padding: 40px;
+            border-radius: 20px;
+            text-align: center;
+            border: 1px solid var(--p1-color);
+            backdrop-filter: blur(10px);
+        }
+
+        .controls-hint {
+            position: absolute;
+            bottom: 20px;
+            color: rgba(255,255,255,0.4);
+            font-size: 0.9rem;
+            display: flex;
+            gap: 50px;
+        }
+
+        button {
+            background: white;
+            color: black;
+            border: none;
+            padding: 10px 25px;
+            font-weight: bold;
+            cursor: pointer;
+            border-radius: 5px;
+            margin-top: 15px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="score-box p1-ui">
+            <div>PLAYER 1 (WASD)</div>
+            <div class="health-bar"><div id="p1-hp" class="hp-fill" style="width: 100%; background: var(--p1-color);"></div></div>
+        </div>
+        <div class="score-box p2-ui">
+            <div>PLAYER 2 (ARROWS)</div>
+            <div class="health-bar"><div id="p2-hp" class="hp-fill" style="width: 100%; background: var(--p2-color);"></div></div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="game-over">
+        <h1 id="winner-text">P1 獲勝!</h1>
+        <button onclick="location.reload()">重新開戰</button>
+    </div>
+
+    <div class="controls-hint">
+        <span>P1: WASD 移動 | 空白鍵 射擊</span>
+        <span>P2: 方向鍵 移動 | Enter 射擊</span>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const gameOverEl = document.getElementById('game-over');
+        const winnerText = document.getElementById('winner-text');
+
+        canvas.width = 1000;
+        canvas.height = 600;
+
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x; this.y = y;
+                this.color = color;
+                this.size = Math.random() * 3 + 1;
+                this.speedX = (Math.random() - 0.5) * 8;
+                this.speedY = (Math.random() - 0.5) * 8;
+                this.alpha = 1;
+            }
+            update() {
+                this.x += this.speedX;
+                this.y += this.speedY;
+                this.alpha -= 0.02;
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.alpha;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        class Bullet {
+            constructor(x, y, angle, color, owner) {
+                this.x = x; this.y = y;
+                this.angle = angle;
+                this.color = color;
+                this.owner = owner;
+                this.speed = 7;
+                this.radius = 4;
+                this.active = true;
+            }
+            update() {
+                this.x += Math.cos(this.angle) * this.speed;
+                this.y += Math.sin(this.angle) * this.speed;
+                if(this.x < 0 || this.x > canvas.width || this.y < 0 || this.y > canvas.height) this.active = false;
+            }
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        class Player {
+            constructor(x, y, color, controls, id) {
+                this.id = id;
+                this.x = x; this.y = y;
+                this.color = color;
+                this.controls = controls;
+                this.angle = id === 1 ? 0 : Math.PI;
+                this.hp = 100;
+                this.speed = 0;
+                this.maxSpeed = 4;
+                this.friction = 0.98;
+                this.turnSpeed = 0.07;
+                this.bullets = [];
+                this.lastShot = 0;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.angle);
+                
+                // 畫戰機體
+                ctx.strokeStyle = this.color;
+                ctx.lineWidth = 3;
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = this.color;
+                
+                ctx.beginPath();
+                ctx.moveTo(15, 0);
+                ctx.lineTo(-10, -10);
+                ctx.lineTo(-5, 0);
+                ctx.lineTo(-10, 10);
+                ctx.closePath();
+                ctx.stroke();
+                ctx.restore();
+
+                this.bullets.forEach(b => b.draw());
+            }
+
+            update() {
+                // 移動邏輯
+                if (keys[this.controls.up]) this.speed = this.maxSpeed;
+                if (keys[this.controls.down]) this.speed = -this.maxSpeed * 0.5;
+                if (keys[this.controls.left]) this.angle -= this.turnSpeed;
+                if (keys[this.controls.right]) this.angle += this.turnSpeed;
+
+                this.x += Math.cos(this.angle) * this.speed;
+                this.y += Math.sin(this.angle) * this.speed;
+                this.speed *= this.friction;
+
+                // 邊界限制
+                this.x = Math.max(0, Math.min(canvas.width, this.x));
+                this.y = Math.max(0, Math.min(canvas.height, this.y));
+
+                // 射擊
+                if (keys[this.controls.shoot] && Date.now() - this.lastShot > 400) {
+                    this.bullets.push(new Bullet(this.x, this.y, this.angle, this.color, this.id));
+                    this.lastShot = Date.now();
+                }
+
+                this.bullets.forEach((b, i) => {
+                    b.update();
+                    if(!b.active) this.bullets.splice(i, 1);
+                });
+            }
+        }
+
+        const p1 = new Player(100, 300, '#00f2ff', {up:'KeyW', down:'KeyS', left:'KeyA', right:'KeyD', shoot:'Space'}, 1);
+        const p2 = new Player(900, 300, '#ff007b', {up:'ArrowUp', down:'ArrowDown', left:'ArrowLeft', right:'ArrowRight', shoot:'Enter'}, 2);
+        
+        let particles = [];
+        let gameActive = true;
+
+        function checkCollisions() {
+            [p1, p2].forEach(attacker => {
+                const defender = (attacker === p1) ? p2 : p1;
+                attacker.bullets.forEach((b, bi) => {
+                    const dist = Math.hypot(b.x - defender.x, b.y - defender.y);
+                    if (dist < 20) {
+                        defender.hp -= 10;
+                        attacker.bullets.splice(bi, 1);
+                        createExplosion(b.x, b.y, defender.color);
+                        updateUI();
+                        if(defender.hp <= 0) endGame(attacker.id);
+                    }
+                });
+            });
+        }
+
+        function createExplosion(x, y, color) {
+            for(let i=0; i<15; i++) particles.push(new Particle(x, y, color));
+        }
+
+        function updateUI() {
+            document.getElementById('p1-hp').style.width = p1.hp + '%';
+            document.getElementById('p2-hp').style.width = p2.hp + '%';
+        }
+
+        function endGame(winnerId) {
+            gameActive = false;
+            gameOverEl.style.display = 'block';
+            gameOverEl.style.borderColor = winnerId === 1 ? p1.color : p2.color;
+            winnerText.innerText = `玩家 ${winnerId} 統治了戰場!`;
+            winnerText.style.color = winnerId === 1 ? p1.color : p2.color;
+        }
+
+        function animate() {
+            if(!gameActive) return;
+            ctx.fillStyle = 'rgba(10, 10, 18, 0.3)'; // 拖尾效果
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            p1.update();
+            p2.update();
+            checkCollisions();
+
+            p1.draw();
+            p2.draw();
+
+            particles.forEach((p, i) => {
+                p.update();
+                p.draw();
+                if(p.alpha <= 0) particles.splice(i, 1);
+            });
+
+            requestAnimationFrame(animate);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
